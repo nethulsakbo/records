@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { AppRole, Database } from './database.types'
-import type { EntryDraft, EventDraft } from './types'
+import type { AnnouncementDraft, EntryDraft, EventDraft, PaymentClaim, PaymentClaimDraft } from './types'
+import { today } from './formatters'
 
 export function recordLedgerEntry(
   client: SupabaseClient<Database>,
@@ -116,4 +117,100 @@ export function removeBatchEvent(client: SupabaseClient<Database>, eventId: stri
 
 export function removeLedgerEntry(client: SupabaseClient<Database>, entryId: string) {
   return client.from('ledger_entries').delete().eq('id', entryId)
+}
+
+export function recordBulkLedgerEntries(
+  client: SupabaseClient<Database>,
+  drafts: EntryDraft[],
+  userId: string,
+) {
+  return client.from('ledger_entries').insert(
+    drafts.map((draft) => ({
+      entry_type: draft.entry_type,
+      amount: draft.amount,
+      member_id: draft.member_id,
+      period_month: draft.period_month,
+      event_name: draft.event_name,
+      event_id: draft.event_id ?? null,
+      notes: draft.notes,
+      entry_date: draft.entry_date,
+      created_by: userId,
+    })),
+  )
+}
+
+export function submitPaymentClaim(
+  client: SupabaseClient<Database>,
+  draft: PaymentClaimDraft,
+  userId: string,
+) {
+  return client.from('payment_claims').insert({
+    user_id: userId,
+    member_id: draft.member_id,
+    period_month: draft.period_month,
+    amount: draft.amount,
+    reference_note: draft.reference_note?.trim() || null,
+    status: 'pending',
+  })
+}
+
+export async function approvePaymentClaim(
+  client: SupabaseClient<Database>,
+  claim: PaymentClaim,
+  adminUserId: string,
+) {
+  const { error: insertError } = await client.from('ledger_entries').insert({
+    entry_type: 'monthly',
+    amount: claim.amount,
+    member_id: claim.member_id,
+    period_month: claim.period_month,
+    event_name: null,
+    event_id: null,
+    notes: claim.reference_note ? `Proof: ${claim.reference_note}` : 'Approved payment proof',
+    entry_date: today(),
+    created_by: adminUserId,
+  })
+
+  if (insertError && insertError.code !== '23505') {
+    return { error: insertError }
+  }
+
+  return client
+    .from('payment_claims')
+    .update({ status: 'approved', reviewed_by: adminUserId })
+    .eq('id', claim.id)
+}
+
+export function rejectPaymentClaim(
+  client: SupabaseClient<Database>,
+  claimId: string,
+  adminUserId: string,
+) {
+  return client
+    .from('payment_claims')
+    .update({ status: 'rejected', reviewed_by: adminUserId })
+    .eq('id', claimId)
+}
+
+export async function saveAnnouncement(
+  client: SupabaseClient<Database>,
+  draft: AnnouncementDraft,
+  adminUserId: string,
+) {
+  await client.from('announcements').update({ is_active: false }).eq('is_active', true)
+  return client
+    .from('announcements')
+    .insert({
+      title: draft.title.trim(),
+      body: draft.body?.trim() || null,
+      bank_details: draft.bank_details?.trim() || null,
+      is_active: true,
+      created_by: adminUserId,
+    })
+    .select()
+    .single()
+}
+
+export function clearAnnouncement(client: SupabaseClient<Database>, announcementId: string) {
+  return client.from('announcements').update({ is_active: false }).eq('id', announcementId)
 }

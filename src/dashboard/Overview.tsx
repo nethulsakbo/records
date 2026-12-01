@@ -1,13 +1,29 @@
-import { AlertCircle, ArrowDownLeft, ArrowRight, ArrowUpRight, CalendarDays, CheckCircle2, CircleDollarSign, Clock3, Coins, Ellipsis, Plus, ShieldCheck, UserCheck, Users, Wallet } from 'lucide-react'
+import { AlertCircle, ArrowDownLeft, ArrowRight, ArrowUpRight, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleDollarSign, Clock3, Coins, Download, Ellipsis, Plus, Receipt, ShieldCheck, UserCheck, Users, Wallet } from 'lucide-react'
+import { useState, type FormEvent } from 'react'
 import type { EntryType } from '../lib/database.types'
-import type { Member, LedgerEntry, FundOverviewSummary, Tab, UserProfile } from '../lib/types'
-import { MONTHLY_CONTRIBUTION, money, displayMonth, displayName, shortDate } from '../lib/formatters'
+import type {
+  Announcement,
+  AnnouncementDraft,
+  FundOverviewSummary,
+  LedgerEntry,
+  Member,
+  MonthlyCashflowPoint,
+  PaymentClaim,
+  PaymentClaimDraft,
+  Tab,
+  UserProfile,
+} from '../lib/types'
+import { MONTHLY_CONTRIBUTION, buildCashflowFromEntries, currentMonth, displayMonth, displayName, downloadCsv, money, shortDate } from '../lib/formatters'
 import { TransactionRow } from '../transactions/Transactions'
 import { MonthPicker, PageHeading } from '../components/PageHeading'
+import { Dialog } from '../components/Dialog'
+import { AnnouncementBanner } from './AnnouncementBanner'
+import { CashflowChart } from './CashflowChart'
 
 export function Overview({
   month, setMonth, activeMembers, entries, monthEntries, monthlyTotal, eventTotal,
   monthlyTarget, progress, paidCount, dueCount, balance, members, canEdit,
+  announcement, cashflow, busy, onSaveAnnouncement, onClearAnnouncement,
   onRecord, onNavigate, onDelete,
 }: {
   month: string
@@ -24,6 +40,11 @@ export function Overview({
   balance: number
   members: Member[]
   canEdit: boolean
+  announcement: Announcement | null
+  cashflow: MonthlyCashflowPoint[]
+  busy?: boolean
+  onSaveAnnouncement: (draft: AnnouncementDraft) => Promise<void>
+  onClearAnnouncement: (id: string) => Promise<void>
   onRecord: (type?: EntryType, memberId?: string | null) => void
   onNavigate: (tab: Tab) => void
   onDelete: (entry: LedgerEntry) => void
@@ -31,10 +52,19 @@ export function Overview({
   const expenses = monthEntries.filter((entry) => entry.entry_type === 'expense').reduce((sum, entry) => sum + Number(entry.amount), 0)
   const recent = [...entries].slice(0, 5)
   const progressWidth = Math.max(0, Math.min(100, progress))
+  const chartData = cashflow.length > 0 ? cashflow : buildCashflowFromEntries(entries, 6)
 
   return (
     <>
       <PageHeading eyebrow="YOUR BATCH AT A GLANCE" title="Fund overview" detail="A little goes a long way when everyone chips in." action={<MonthPicker month={month} setMonth={setMonth} />} />
+
+      <AnnouncementBanner
+        announcement={announcement}
+        canEdit={canEdit}
+        busy={busy}
+        onSave={onSaveAnnouncement}
+        onClear={onClearAnnouncement}
+      />
 
       {dueCount > 0 && (
         <div className="admin-unpaid-banner">
@@ -99,6 +129,8 @@ export function Overview({
         </article>
       </section>
 
+      <CashflowChart data={chartData} />
+
       <section className="panel activity-panel">
         <div className="panel-heading activity-heading"><div><span className="eyebrow">THE LATEST</span><h2>Recent activity</h2></div><button className="text-link" onClick={() => onNavigate('transactions')}>All transactions <ArrowUpRight size={14} /></button></div>
         {recent.length === 0 ? (
@@ -122,6 +154,11 @@ export function ViewerOverview({
   profile,
   member,
   ownEntries,
+  ownClaims,
+  announcement,
+  cashflow,
+  busy,
+  onSubmitClaim,
   onNavigate,
 }: {
   summary: FundOverviewSummary
@@ -130,11 +167,22 @@ export function ViewerOverview({
   profile: UserProfile
   member: Member | null
   ownEntries: LedgerEntry[]
+  ownClaims: PaymentClaim[]
+  announcement: Announcement | null
+  cashflow: MonthlyCashflowPoint[]
+  busy?: boolean
+  onSubmitClaim: (draft: PaymentClaimDraft) => Promise<void>
   onNavigate?: (tab: Tab) => void
 }) {
+  const [matrixYear, setMatrixYear] = useState(() => Number(month.slice(0, 4)) || new Date().getFullYear())
+  const [proofModalOpen, setProofModalOpen] = useState(false)
+
   // Check user's own payment status for the selected month
   const thisMonthPayment = ownEntries.find((e) =>
     e.entry_type === 'monthly' && e.period_month?.startsWith(month)
+  )
+  const thisMonthPendingClaim = ownClaims.find((c) =>
+    c.status === 'pending' && c.period_month.startsWith(month)
   )
   const isPaidThisMonth = Boolean(thisMonthPayment)
   const totalUserContributed = ownEntries
@@ -144,6 +192,16 @@ export function ViewerOverview({
 
   const memberName = member?.full_name || profile.email.split('@')[0]
   const regNumber = profile.registration_number ?? member?.registration_number
+  const nowYm = currentMonth()
+
+  const yearMonths = Array.from({ length: 12 }, (_, idx) => {
+    const ym = `${matrixYear}-${String(idx + 1).padStart(2, '0')}`
+    const label = new Date(`${ym}-01T00:00:00`).toLocaleDateString('en-US', { month: 'short' })
+    const entry = ownEntries.find((e) => e.entry_type === 'monthly' && e.period_month?.startsWith(ym))
+    const claim = ownClaims.find((c) => c.status === 'pending' && c.period_month.startsWith(ym))
+    const isFuture = ym > nowYm
+    return { ym, label, entry, claim, isFuture }
+  })
 
   return (
     <>
@@ -154,6 +212,13 @@ export function ViewerOverview({
         action={<MonthPicker month={month} setMonth={setMonth} />}
       />
 
+      <AnnouncementBanner
+        announcement={announcement}
+        canEdit={false}
+        onSave={async () => {}}
+        onClear={async () => {}}
+      />
+
       {/* Hero Personal Payment Status Card */}
       <section className={`personal-status-card ${isPaidThisMonth ? 'status-card-paid' : 'status-card-pending'}`}>
         <div className="status-card-main">
@@ -162,16 +227,20 @@ export function ViewerOverview({
           </div>
           <div className="status-copy">
             <span className="status-period-tag">{displayMonth(month)} Status</span>
-            <h2>{isPaidThisMonth ? 'Payment Complete' : 'Payment Pending'}</h2>
+            <h2>{isPaidThisMonth ? 'Payment Complete' : thisMonthPendingClaim ? 'Proof Under Review' : 'Payment Pending'}</h2>
             <p>
               {isPaidThisMonth ? (
                 <>
                   Your monthly contribution of <strong>{money.format(Number(thisMonthPayment?.amount ?? MONTHLY_CONTRIBUTION))}</strong> was recorded on {thisMonthPayment?.entry_date ? shortDate.format(new Date(`${thisMonthPayment.entry_date}T00:00:00`)) : 'record'}.
                   {thisMonthPayment?.notes ? ` Note: "${thisMonthPayment.notes}"` : ''}
                 </>
+              ) : thisMonthPendingClaim ? (
+                <>
+                  You submitted a payment proof of <strong>{money.format(Number(thisMonthPendingClaim.amount))}</strong> for {displayMonth(month)}. An administrator will verify and approve it shortly.
+                </>
               ) : (
                 <>
-                  Your standard contribution of <strong>{money.format(MONTHLY_CONTRIBUTION)}</strong> for {displayMonth(month)} is pending. Please hand it in to a batch fund administrator.
+                  Your standard contribution of <strong>{money.format(MONTHLY_CONTRIBUTION)}</strong> for {displayMonth(month)} is pending. Transfer to the batch account or hand it to an admin, then submit your proof.
                 </>
               )}
             </p>
@@ -185,9 +254,18 @@ export function ViewerOverview({
           <div className="meta-item">
             <span>Status</span>
             <span className={`status-pill ${isPaidThisMonth ? 'status-paid' : 'status-pending'}`}>
-              <i /> {isPaidThisMonth ? 'Paid' : 'Pending'}
+              <i /> {isPaidThisMonth ? 'Paid' : thisMonthPendingClaim ? 'Verifying' : 'Pending'}
             </span>
           </div>
+          {member && !isPaidThisMonth && (
+            <button
+              type="button"
+              className="button button-primary proof-cta-btn"
+              onClick={() => setProofModalOpen(true)}
+            >
+              <Receipt size={15} /> Submit payment proof
+            </button>
+          )}
         </div>
       </section>
 
@@ -242,6 +320,56 @@ export function ViewerOverview({
         </article>
       </section>
 
+      {/* 12-Month Year-at-a-Glance Payment Matrix */}
+      <section className="panel matrix-panel" aria-label="Yearly payment matrix">
+        <div className="panel-heading">
+          <div>
+            <span className="eyebrow">YEAR AT A GLANCE</span>
+            <h2>{matrixYear} Payment Matrix</h2>
+          </div>
+          <div className="year-switcher">
+            <button type="button" className="icon-button" aria-label="Previous year" onClick={() => setMatrixYear((y) => y - 1)}>
+              <ChevronLeft size={16} />
+            </button>
+            <strong>{matrixYear}</strong>
+            <button type="button" className="icon-button" aria-label="Next year" onClick={() => setMatrixYear((y) => y + 1)}>
+              <ChevronRight size={16} />
+            </button>
+          </div>
+        </div>
+        <div className="year-matrix-grid">
+          {yearMonths.map((item) => {
+            const stateClass = item.entry
+              ? 'matrix-cell-paid'
+              : item.claim
+                ? 'matrix-cell-verifying'
+                : item.isFuture
+                  ? 'matrix-cell-upcoming'
+                  : 'matrix-cell-pending'
+            return (
+              <button
+                key={item.ym}
+                type="button"
+                className={`matrix-cell ${stateClass} ${item.ym === month ? 'matrix-cell-selected' : ''}`}
+                onClick={() => setMonth(item.ym)}
+                title={`View ${displayMonth(item.ym)}`}
+              >
+                <span className="matrix-month">{item.label}</span>
+                <strong className="matrix-status">
+                  {item.entry
+                    ? money.format(Number(item.entry.amount))
+                    : item.claim
+                      ? 'Verifying'
+                      : item.isFuture
+                        ? 'Upcoming'
+                        : 'Pending'}
+                </strong>
+              </button>
+            )
+          })}
+        </div>
+      </section>
+
       {/* Personal Monthly Payment History Panel */}
       <section className="panel data-panel personal-history-panel">
         <div className="panel-heading">
@@ -249,7 +377,27 @@ export function ViewerOverview({
             <span className="eyebrow">MY PAYMENT RECORDS</span>
             <h2>Monthly contribution history</h2>
           </div>
-          <span className="period-pill">{ownEntries.length} records</span>
+          <div className="toolbar-actions">
+            <span className="period-pill">{ownEntries.length} records</span>
+            {ownEntries.length > 0 && (
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={() => downloadCsv(
+                  `my-contributions-${regNumber ?? 'member'}.csv`,
+                  ['Month', 'Amount LKR', 'Date Recorded', 'Notes'],
+                  ownEntries.map((e) => [
+                    e.period_month ? e.period_month.slice(0, 7) : '',
+                    e.amount,
+                    e.entry_date,
+                    e.notes ?? '',
+                  ]),
+                )}
+              >
+                <Download size={14} /> Export CSV
+              </button>
+            )}
+          </div>
         </div>
 
         {ownEntries.length === 0 ? (
@@ -289,6 +437,8 @@ export function ViewerOverview({
           </div>
         )}
       </section>
+
+      {cashflow.length > 0 && <CashflowChart data={cashflow} />}
 
       {/* Shared Batch Transparency Section */}
       <section className="overview-grid">
@@ -358,7 +508,88 @@ export function ViewerOverview({
           </div>
         </article>
       </section>
+
+      {proofModalOpen && member && (
+        <SubmitProofDialog
+          member={member}
+          defaultMonth={month}
+          busy={Boolean(busy)}
+          onClose={() => setProofModalOpen(false)}
+          onSubmit={async (draft) => {
+            await onSubmitClaim(draft)
+            setProofModalOpen(false)
+          }}
+        />
+      )}
     </>
+  )
+}
+
+function SubmitProofDialog({
+  member,
+  defaultMonth,
+  busy,
+  onClose,
+  onSubmit,
+}: {
+  member: Member
+  defaultMonth: string
+  busy: boolean
+  onClose: () => void
+  onSubmit: (draft: PaymentClaimDraft) => Promise<void>
+}) {
+  const [periodMonth, setPeriodMonth] = useState(defaultMonth)
+  const [amount, setAmount] = useState(String(MONTHLY_CONTRIBUTION))
+  const [referenceNote, setReferenceNote] = useState('')
+
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const num = Number(amount)
+    if (!Number.isFinite(num) || num <= 0) return
+    await onSubmit({
+      member_id: member.id,
+      period_month: `${periodMonth}-01`,
+      amount: num,
+      reference_note: referenceNote.trim() || null,
+    })
+  }
+
+  return (
+    <Dialog
+      title="Submit payment proof"
+      subtitle="Let an administrator know you have transferred or paid your monthly contribution."
+      onClose={onClose}
+    >
+      <form className="dialog-form" onSubmit={handleSubmit}>
+        <div className="form-two-col">
+          <label>
+            Contribution month
+            <input type="month" value={periodMonth} onChange={(e) => setPeriodMonth(e.target.value)} required />
+          </label>
+          <label>
+            Amount (LKR)
+            <input type="number" min="1" step="1" value={amount} onChange={(e) => setAmount(e.target.value)} required />
+          </label>
+        </div>
+        <label>
+          Bank reference / Receipt note
+          <textarea
+            rows={2}
+            value={referenceNote}
+            onChange={(e) => setReferenceNote(e.target.value)}
+            placeholder="e.g. BOC transfer ref #948210, paid on 15th"
+            required
+            maxLength={300}
+          />
+        </label>
+        <div className="dialog-actions">
+          <button type="button" className="button button-secondary" onClick={onClose}>Cancel</button>
+          <button type="submit" className="button button-primary" disabled={busy || !referenceNote.trim()}>
+            {busy ? 'Submitting…' : <><Check size={15} /> Submit proof</>}
+          </button>
+        </div>
+      </form>
+    </Dialog>
   )
 }
 

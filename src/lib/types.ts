@@ -77,6 +77,50 @@ export type EntryDraft = {
   entry_date: string
 }
 
+export type MonthlyCashflowPoint = {
+  month: string
+  monthly_total: number
+  event_total: number
+  expense_total: number
+}
+
+export type PaymentClaimStatus = 'pending' | 'approved' | 'rejected'
+
+export type PaymentClaim = {
+  id: string
+  user_id: string
+  member_id: string
+  period_month: string
+  amount: number
+  reference_note: string | null
+  status: PaymentClaimStatus
+  reviewed_by: string | null
+  created_at: string
+}
+
+export type PaymentClaimDraft = {
+  member_id: string
+  period_month: string
+  amount: number
+  reference_note: string | null
+}
+
+export type Announcement = {
+  id: string
+  title: string
+  body: string | null
+  bank_details: string | null
+  is_active: boolean
+  created_by: string | null
+  created_at: string
+}
+
+export type AnnouncementDraft = {
+  title: string
+  body: string | null
+  bank_details: string | null
+}
+
 export type Tab = 'overview' | 'events' | 'contributions' | 'members' | 'transactions' | 'approvals' | 'roles'
 
 export type TransactionFilter = 'all' | 'event' | 'expense'

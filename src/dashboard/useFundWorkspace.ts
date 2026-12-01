@@ -2,19 +2,41 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import type { Session } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
 import type { AppRole, EntryType } from '../lib/database.types'
-import type { Member, LedgerEntry, FundOverviewSummary, EntryDraft, PendingUser, Tab, TransactionFilter, UserProfile, BatchEvent, EventDraft } from '../lib/types'
+import type {
+  Announcement,
+  AnnouncementDraft,
+  BatchEvent,
+  EntryDraft,
+  EventDraft,
+  FundOverviewSummary,
+  LedgerEntry,
+  Member,
+  MonthlyCashflowPoint,
+  PaymentClaim,
+  PaymentClaimDraft,
+  PendingUser,
+  Tab,
+  TransactionFilter,
+  UserProfile,
+} from '../lib/types'
 import { MONTHLY_CONTRIBUTION, currentMonth, today } from '../lib/formatters'
 import { loadWorkspaceData } from '../lib/queries'
 import {
+  approvePaymentClaim,
   approveUser as approveUserMutation,
+  clearAnnouncement,
   createBatchEvent,
   createMember,
+  recordBulkLedgerEntries,
   recordLedgerEntry,
+  rejectPaymentClaim,
   rejectPendingUser,
   removeBatchEvent,
   removeLedgerEntry,
+  saveAnnouncement,
   setMemberActive,
   setUserRole,
+  submitPaymentClaim,
   updateBatchEvent,
 } from '../lib/mutations'
 
@@ -25,9 +47,13 @@ export function useFundWorkspace(client: NonNullable<typeof supabase>, session: 
   const [members, setMembers] = useState<Member[]>([])
   const [entries, setEntries] = useState<LedgerEntry[]>([])
   const [ownEntries, setOwnEntries] = useState<LedgerEntry[]>([])
+  const [ownClaims, setOwnClaims] = useState<PaymentClaim[]>([])
   const [events, setEvents] = useState<BatchEvent[]>([])
   const [pendingUsers, setPendingUsers] = useState<PendingUser[]>([])
+  const [paymentClaims, setPaymentClaims] = useState<PaymentClaim[]>([])
   const [allProfiles, setAllProfiles] = useState<UserProfile[]>([])
+  const [announcement, setAnnouncement] = useState<Announcement | null>(null)
+  const [cashflow, setCashflow] = useState<MonthlyCashflowPoint[]>([])
   const [viewerSummary, setViewerSummary] = useState<FundOverviewSummary | null>(null)
   const [month, setMonth] = useState(currentMonth())
   const [tab, setTab] = useState<Tab>('overview')
@@ -54,9 +80,13 @@ export function useFundWorkspace(client: NonNullable<typeof supabase>, session: 
       setMembers([])
       setEntries([])
       setOwnEntries([])
+      setOwnClaims([])
       setEvents([])
       setPendingUsers([])
+      setPaymentClaims([])
       setAllProfiles([])
+      setAnnouncement(null)
+      setCashflow([])
       setError('')
       setLoading(false)
       return
@@ -66,11 +96,15 @@ export function useFundWorkspace(client: NonNullable<typeof supabase>, session: 
       setUserProfile(result.profile)
       setUserMember(result.member)
       setOwnEntries(result.ownEntries)
+      setOwnClaims(result.ownClaims)
       setEvents(result.events)
       setEntries(result.eventEntries)
+      setAnnouncement(result.announcement)
+      setCashflow(result.cashflow)
       setViewerSummary(result.summary)
       setMembers([])
       setPendingUsers([])
+      setPaymentClaims([])
       setAllProfiles([])
       setError('')
       setLoading(false)
@@ -84,7 +118,10 @@ export function useFundWorkspace(client: NonNullable<typeof supabase>, session: 
     setEntries(result.entries)
     setEvents(result.events)
     setPendingUsers(result.pendingUsers)
+    setPaymentClaims(result.paymentClaims)
     setAllProfiles(result.allProfiles)
+    setAnnouncement(result.announcement)
+    setCashflow(result.cashflow)
     if (result.summary) {
       setViewerSummary(result.summary)
     }
@@ -282,6 +319,79 @@ export function useFundWorkspace(client: NonNullable<typeof supabase>, session: 
     await loadData(session.user.id)
   }
 
+  async function recordBulkEntries(drafts: EntryDraft[]) {
+    if (drafts.length === 0) return
+    setSaving(true)
+    setError('')
+    const { error: bulkError } = await recordBulkLedgerEntries(client, drafts, session.user.id)
+    setSaving(false)
+    if (bulkError) {
+      setError(bulkError.code === '23505'
+        ? 'One or more selected monthly contributions were already recorded.'
+        : bulkError.message)
+      return
+    }
+    setModal(null)
+    setEntryDefaults({})
+    await loadData(session.user.id)
+  }
+
+  async function submitClaim(draft: PaymentClaimDraft) {
+    setSaving(true)
+    setError('')
+    const { error: claimError } = await submitPaymentClaim(client, draft, session.user.id)
+    setSaving(false)
+    if (claimError) {
+      setError(claimError.message)
+      return
+    }
+    await loadData(session.user.id)
+  }
+
+  async function approveClaim(claim: PaymentClaim) {
+    setError('')
+    const { error: approveError } = await approvePaymentClaim(client, claim, session.user.id)
+    if (approveError) {
+      setError(approveError.message)
+      return
+    }
+    await loadData(session.user.id)
+  }
+
+  async function rejectClaim(claim: PaymentClaim) {
+    setError('')
+    const { error: rejectError } = await rejectPaymentClaim(client, claim.id, session.user.id)
+    if (rejectError) {
+      setError(rejectError.message)
+      return
+    }
+    await loadData(session.user.id)
+  }
+
+  async function updateAnnouncement(draft: AnnouncementDraft) {
+    setSaving(true)
+    setError('')
+    const { data, error: annError } = await saveAnnouncement(client, draft, session.user.id)
+    setSaving(false)
+    if (annError) {
+      setError(annError.message)
+      return
+    }
+    if (data) setAnnouncement(data as Announcement)
+    await loadData(session.user.id)
+  }
+
+  async function removeAnnouncement(announcementId: string) {
+    setError('')
+    const { error: clearError } = await clearAnnouncement(client, announcementId)
+    if (clearError) {
+      setError(clearError.message)
+      return
+    }
+    setAnnouncement(null)
+    await loadData(session.user.id)
+  }
+
   async function deleteEntry(entry: LedgerEntry) {
     if (!window.confirm('Delete this transaction? This cannot be undone.')) return
     setError('')
@@ -312,12 +422,14 @@ export function useFundWorkspace(client: NonNullable<typeof supabase>, session: 
   }
 
   return {
-    role, userProfile, userMember, members, entries, ownEntries, events, pendingUsers, allProfiles, viewerSummary, month, setMonth, tab, setTab, loading, setLoading,
+    role, userProfile, userMember, members, entries, ownEntries, ownClaims, events, pendingUsers, paymentClaims, allProfiles,
+    announcement, cashflow, viewerSummary, month, setMonth, tab, setTab, loading, setLoading,
     error, setError, modal, setModal, entryDefaults, saving, search, setSearch,
     transactionFilter, setTransactionFilter, mobileNavOpen, setMobileNavOpen, isAdmin,
     loadData, activeMembers, monthEntries, monthlyTotal, eventTotal, balance, paidCount,
-    dueCount, monthlyTarget, progress, recordEntry, addMember, toggleMember, approveUser, rejectUser, changeUserRole,
+    dueCount, monthlyTarget, progress, recordEntry, recordBulkEntries, addMember, toggleMember, approveUser, rejectUser, changeUserRole,
     addBatchEvent, editBatchEvent, deleteBatchEvent, recordEventItem, deleteEntry,
+    submitClaim, approveClaim, rejectClaim, updateAnnouncement, removeAnnouncement,
     signOut, openEntry,
   }
 }

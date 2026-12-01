@@ -1,6 +1,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database } from './database.types'
-import type { BatchEvent, FundOverviewSummary, LedgerEntry, Member, PendingUser, UserProfile } from './types'
+import type {
+  Announcement,
+  BatchEvent,
+  FundOverviewSummary,
+  LedgerEntry,
+  Member,
+  MonthlyCashflowPoint,
+  PaymentClaim,
+  PendingUser,
+  UserProfile,
+} from './types'
 
 export type WorkspaceData =
   | { kind: 'error'; message: string }
@@ -10,8 +20,11 @@ export type WorkspaceData =
       profile: UserProfile
       member: Member | null
       ownEntries: LedgerEntry[]
+      ownClaims: PaymentClaim[]
       events: BatchEvent[]
       eventEntries: LedgerEntry[]
+      announcement: Announcement | null
+      cashflow: MonthlyCashflowPoint[]
       summary: FundOverviewSummary
     }
   | {
@@ -22,9 +35,45 @@ export type WorkspaceData =
       entries: LedgerEntry[]
       events: BatchEvent[]
       pendingUsers: PendingUser[]
+      paymentClaims: PaymentClaim[]
       allProfiles: UserProfile[]
+      announcement: Announcement | null
+      cashflow: MonthlyCashflowPoint[]
       summary?: FundOverviewSummary
     }
+
+async function fetchActiveAnnouncement(client: SupabaseClient<Database>): Promise<Announcement | null> {
+  try {
+    const { data, error } = await client
+      .from('announcements')
+      .select('*')
+      .eq('is_active', true)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    if (!error && data) return data as Announcement
+  } catch {
+    // Table may not exist yet in older deployments
+  }
+  return null
+}
+
+async function fetchCashflow(client: SupabaseClient<Database>, months = 6): Promise<MonthlyCashflowPoint[]> {
+  try {
+    const { data, error } = await client.rpc('get_monthly_cashflow', { p_months: months })
+    if (!error && Array.isArray(data)) {
+      return data.map((row) => ({
+        month: row.month,
+        monthly_total: Number(row.monthly_total) || 0,
+        event_total: Number(row.event_total) || 0,
+        expense_total: Number(row.expense_total) || 0,
+      }))
+    }
+  } catch {
+    // RPC may not exist yet
+  }
+  return []
+}
 
 async function fetchEvents(
   client: SupabaseClient<Database>,
@@ -125,13 +174,35 @@ export async function loadWorkspaceData(
     const eventEntries = (eventEntriesRes.data ?? []) as LedgerEntry[]
     const events = await fetchEvents(client, eventEntries)
 
+    let ownClaims: PaymentClaim[] = []
+    try {
+      const claimsRes = await client
+        .from('payment_claims')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+      if (!claimsRes.error && claimsRes.data) {
+        ownClaims = claimsRes.data as PaymentClaim[]
+      }
+    } catch {
+      // Table may not exist yet
+    }
+
+    const [announcement, cashflow] = await Promise.all([
+      fetchActiveAnnouncement(client),
+      fetchCashflow(client, 6),
+    ])
+
     return {
       kind: 'viewer',
       profile,
       member,
       ownEntries,
+      ownClaims,
       events,
       eventEntries,
+      announcement,
+      cashflow,
       summary: summaryResult.data as FundOverviewSummary,
     }
   }
@@ -169,6 +240,25 @@ export async function loadWorkspaceData(
 
   const events = await fetchEvents(client, entries)
 
+  let paymentClaims: PaymentClaim[] = []
+  try {
+    const claimsRes = await client
+      .from('payment_claims')
+      .select('*')
+      .eq('status', 'pending')
+      .order('created_at', { ascending: true })
+    if (!claimsRes.error && claimsRes.data) {
+      paymentClaims = claimsRes.data as PaymentClaim[]
+    }
+  } catch {
+    // Table may not exist yet
+  }
+
+  const [announcement, cashflow] = await Promise.all([
+    fetchActiveAnnouncement(client),
+    fetchCashflow(client, 6),
+  ])
+
   let summary: FundOverviewSummary | undefined
   try {
     const summaryResult = await client
@@ -189,7 +279,10 @@ export async function loadWorkspaceData(
     entries,
     events,
     pendingUsers: pendingResult.data as PendingUser[],
+    paymentClaims,
     allProfiles,
+    announcement,
+    cashflow,
     summary,
   }
 }

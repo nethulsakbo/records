@@ -19,13 +19,15 @@ export function FundWorkspace({
   session: Session
 }) {
   const {
-    role, userProfile, userMember, members, entries, ownEntries, events, pendingUsers, allProfiles, viewerSummary, month, setMonth, tab, setTab, loading, setLoading,
+    role, userProfile, userMember, members, entries, ownEntries, ownClaims, events, pendingUsers, paymentClaims, allProfiles,
+    announcement, cashflow, viewerSummary, month, setMonth, tab, setTab, loading, setLoading,
     error, setError, modal, setModal, entryDefaults, saving, search, setSearch,
     transactionFilter, setTransactionFilter, mobileNavOpen, setMobileNavOpen, isAdmin,
     loadData, activeMembers, monthEntries, monthlyTotal, eventTotal, balance, paidCount,
-    dueCount, monthlyTarget, progress, recordEntry, addMember, toggleMember, deleteEntry,
+    dueCount, monthlyTarget, progress, recordEntry, recordBulkEntries, addMember, toggleMember, deleteEntry,
     signOut, openEntry, approveUser, rejectUser, changeUserRole,
     addBatchEvent, editBatchEvent, deleteBatchEvent, recordEventItem,
+    submitClaim, approveClaim, rejectClaim, updateAnnouncement, removeAnnouncement,
   } = useFundWorkspace(client, session)
 
   const adminNavItems: { key: Tab; label: string; icon: ReactNode }[] = [
@@ -82,7 +84,9 @@ export function FundWorkspace({
             <button key={item.key} className={`nav-item ${tab === item.key ? 'nav-item-active' : ''}`} onClick={() => { setTab(item.key); setMobileNavOpen(false) }}>
               {item.icon}<span>{item.label}</span>
               {item.key === 'contributions' && dueCount > 0 && <span className="nav-count nav-count-pending">{dueCount}</span>}
-              {item.key === 'approvals' && pendingUsers.length > 0 && <span className="nav-count nav-count-approvals">{pendingUsers.length}</span>}
+              {item.key === 'approvals' && (pendingUsers.length + paymentClaims.length) > 0 && (
+                <span className="nav-count nav-count-approvals">{pendingUsers.length + paymentClaims.length}</span>
+              )}
             </button>
           ))}
         </nav>
@@ -116,6 +120,11 @@ export function FundWorkspace({
               profile={userProfile}
               member={userMember}
               ownEntries={ownEntries}
+              ownClaims={ownClaims}
+              announcement={announcement}
+              cashflow={cashflow}
+              busy={saving}
+              onSubmitClaim={submitClaim}
               onNavigate={setTab}
             />
           )}
@@ -152,6 +161,11 @@ export function FundWorkspace({
               balance={balance}
               members={members}
               canEdit={isAdmin}
+              announcement={announcement}
+              cashflow={cashflow}
+              busy={saving}
+              onSaveAnnouncement={updateAnnouncement}
+              onClearAnnouncement={removeAnnouncement}
               onRecord={openEntry}
               onNavigate={setTab}
               onDelete={deleteEntry}
@@ -165,11 +179,17 @@ export function FundWorkspace({
               setMonth={setMonth}
               members={activeMembers}
               entries={monthEntries}
+              allEntries={entries}
+              announcement={announcement}
+              pendingClaimsCount={paymentClaims.length}
               search={search}
               setSearch={setSearch}
               canEdit={isAdmin}
+              busy={saving}
               onRecord={openEntry}
+              onBulkRecord={recordBulkEntries}
               onDelete={deleteEntry}
+              onOpenApprovals={() => setTab('approvals')}
             />
           )}
 
@@ -204,9 +224,12 @@ export function FundWorkspace({
           {isAdmin && tab === 'approvals' && (
             <ApprovalsView
               pendingUsers={pendingUsers}
+              paymentClaims={paymentClaims}
               members={members}
               onApprove={approveUser}
               onDecline={rejectUser}
+              onApproveClaim={approveClaim}
+              onRejectClaim={rejectClaim}
             />
           )}
 
@@ -226,7 +249,17 @@ export function FundWorkspace({
 
       {mobileNavOpen && <button className="sidebar-scrim" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />}
       {modal === 'member' && <MemberDialog members={members} busy={saving} onClose={() => setModal(null)} onSubmit={addMember} />}
-      {modal === 'entry' && <EntryDialog members={activeMembers} events={events} defaults={entryDefaults} busy={saving} onClose={() => setModal(null)} onSubmit={recordEntry} />}
+      {modal === 'entry' && (
+        <EntryDialog
+          members={activeMembers}
+          events={events}
+          defaults={entryDefaults}
+          busy={saving}
+          onClose={() => setModal(null)}
+          onSubmit={recordEntry}
+          onBulkSubmit={recordBulkEntries}
+        />
+      )}
     </div>
   )
 }

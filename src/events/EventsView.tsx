@@ -1,7 +1,7 @@
-import { ArrowDownLeft, ArrowUpRight, CalendarDays, Check, Coins, Edit3, Plus, Search, Trash2, Wallet, X } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, CalendarDays, Check, Coins, Download, Edit3, Plus, Search, Trash2, Wallet, X } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import type { BatchEvent, EventDraft, LedgerEntry, Member } from '../lib/types'
-import { money, shortDate, today } from '../lib/formatters'
+import { downloadCsv, money, shortDate, today } from '../lib/formatters'
 import { Dialog } from '../components/Dialog'
 import { PageHeading } from '../components/PageHeading'
 
@@ -241,12 +241,33 @@ export function EventsView({
                   </div>
 
                   <div className="event-card-actions">
-                    <button
-                      className="button button-secondary event-details-toggle"
-                      onClick={() => setExpandedEventId(isExpanded ? null : ev.id)}
-                    >
-                      {isExpanded ? 'Hide breakdown' : `View breakdown (${evEntries.length})`}
-                    </button>
+                    <div className="event-quick-add">
+                      <button
+                        className="button button-secondary event-details-toggle"
+                        onClick={() => setExpandedEventId(isExpanded ? null : ev.id)}
+                      >
+                        {isExpanded ? 'Hide breakdown' : `View breakdown (${evEntries.length})`}
+                      </button>
+                      {evEntries.length > 0 && (
+                        <button
+                          className="icon-button download-button"
+                          title="Export event statement as CSV"
+                          onClick={() => downloadCsv(
+                            `event-${ev.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`,
+                            ['Date', 'Type', 'Member', 'Description', 'Amount LKR'],
+                            evEntries.map((item) => [
+                              item.entry_date,
+                              item.entry_type === 'expense' ? 'Expense' : 'Collection',
+                              item.member_id ? (members.find((m) => m.id === item.member_id)?.full_name ?? '') : '',
+                              item.notes ?? '',
+                              item.entry_type === 'expense' ? `-${item.amount}` : item.amount,
+                            ]),
+                          )}
+                        >
+                          <Download size={15} />
+                        </button>
+                      )}
+                    </div>
                     {canEdit && (
                       <div className="event-quick-add">
                         <button

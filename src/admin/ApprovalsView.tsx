@@ -1,23 +1,51 @@
-import { Check, Clock3, ShieldCheck, UserCheck, UserPlus, UserRoundCheck, X } from 'lucide-react'
+import { Check, Clock3, Receipt, ShieldCheck, UserCheck, UserPlus, UserRoundCheck, X } from 'lucide-react'
 import { useState } from 'react'
 import { PageHeading } from '../components/PageHeading'
-import { longDate } from '../lib/formatters'
-import type { Member, PendingUser } from '../lib/types'
+import { displayMonth, longDate, money } from '../lib/formatters'
+import type { Member, PaymentClaim, PendingUser } from '../lib/types'
 
 export function ApprovalsView({
   pendingUsers,
+  paymentClaims = [],
   members,
   onApprove,
   onDecline,
+  onApproveClaim,
+  onRejectClaim,
 }: {
   pendingUsers: PendingUser[]
+  paymentClaims?: PaymentClaim[]
   members: Member[]
   onApprove: (user: PendingUser, registrationNumber?: number, fullName?: string) => Promise<void>
   onDecline?: (user: PendingUser) => Promise<void>
+  onApproveClaim?: (claim: PaymentClaim) => Promise<void>
+  onRejectClaim?: (claim: PaymentClaim) => Promise<void>
 }) {
   const [approvingId, setApprovingId] = useState<string | null>(null)
+  const [claimBusyId, setClaimBusyId] = useState<string | null>(null)
   const [assignedNumbers, setAssignedNumbers] = useState<Record<string, string>>({})
   const [memberNames, setMemberNames] = useState<Record<string, string>>({})
+
+  async function handleClaimApprove(claim: PaymentClaim) {
+    if (!onApproveClaim) return
+    setClaimBusyId(claim.id)
+    try {
+      await onApproveClaim(claim)
+    } finally {
+      setClaimBusyId(null)
+    }
+  }
+
+  async function handleClaimReject(claim: PaymentClaim) {
+    if (!onRejectClaim) return
+    if (!window.confirm('Reject this payment proof submission?')) return
+    setClaimBusyId(claim.id)
+    try {
+      await onRejectClaim(claim)
+    } finally {
+      setClaimBusyId(null)
+    }
+  }
 
   // Determine available registration numbers (1-220 not taken by active members)
   const takenNumbers = new Set(members.map((m) => m.registration_number))
@@ -52,9 +80,75 @@ export function ApprovalsView({
     <>
       <PageHeading
         eyebrow="ADMINISTRATION"
-        title="New member approvals"
-        detail="Review and approve new member registration requests to grant access to the batch fund."
+        title="Approvals & Payment Proofs"
+        detail="Review new member registrations and verify member bank-transfer payment proofs."
       />
+
+      {paymentClaims.length > 0 && (
+        <section className="panel data-panel" style={{ marginBottom: 18 }}>
+          <div className="table-toolbar">
+            <div>
+              <h2>Payment proof submissions</h2>
+              <span>{paymentClaims.length} {paymentClaims.length === 1 ? 'proof' : 'proofs'} awaiting verification</span>
+            </div>
+            <span className="approval-note">
+              <Receipt size={14} /> Approving automatically records the monthly payment
+            </span>
+          </div>
+
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>MEMBER</th>
+                  <th>MONTH</th>
+                  <th>AMOUNT</th>
+                  <th>REFERENCE / NOTE</th>
+                  <th>SUBMITTED</th>
+                  <th>ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody>
+                {paymentClaims.map((claim) => {
+                  const member = members.find((m) => m.id === claim.member_id)
+                  const isBusy = claimBusyId === claim.id
+                  return (
+                    <tr key={claim.id}>
+                      <td>
+                        <strong>{member ? `#${member.registration_number} · ${member.full_name}` : 'Batch member'}</strong>
+                      </td>
+                      <td>{displayMonth(claim.period_month.slice(0, 7))}</td>
+                      <td><strong>{money.format(Number(claim.amount))}</strong></td>
+                      <td>{claim.reference_note || <span className="muted-cell">—</span>}</td>
+                      <td>{longDate.format(new Date(claim.created_at))}</td>
+                      <td className="table-action-cell">
+                        <div className="approval-actions-group">
+                          <button
+                            className="small-action approve-action-btn"
+                            disabled={isBusy}
+                            onClick={() => void handleClaimApprove(claim)}
+                            title="Verify proof and record monthly payment"
+                          >
+                            {isBusy ? <><Clock3 size={13} /> Saving…</> : <><Check size={13} /> Approve &amp; Record</>}
+                          </button>
+                          <button
+                            className="small-action remove-payment"
+                            disabled={isBusy}
+                            onClick={() => void handleClaimReject(claim)}
+                            title="Reject proof"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       <section className="panel data-panel">
         <div className="table-toolbar">

@@ -132,6 +132,72 @@ export type Database = {
           },
         ]
       }
+      payment_claims: {
+        Row: {
+          id: string
+          user_id: string
+          member_id: string
+          period_month: string
+          amount: number
+          reference_note: string | null
+          status: 'pending' | 'approved' | 'rejected'
+          reviewed_by: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          user_id: string
+          member_id: string
+          period_month: string
+          amount: number
+          reference_note?: string | null
+          status?: 'pending' | 'approved' | 'rejected'
+          reviewed_by?: string | null
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          user_id?: string
+          member_id?: string
+          period_month?: string
+          amount?: number
+          reference_note?: string | null
+          status?: 'pending' | 'approved' | 'rejected'
+          reviewed_by?: string | null
+          created_at?: string
+        }
+        Relationships: []
+      }
+      announcements: {
+        Row: {
+          id: string
+          title: string
+          body: string | null
+          bank_details: string | null
+          is_active: boolean
+          created_by: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          title: string
+          body?: string | null
+          bank_details?: string | null
+          is_active?: boolean
+          created_by?: string | null
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          title?: string
+          body?: string | null
+          bank_details?: string | null
+          is_active?: boolean
+          created_by?: string | null
+          created_at?: string
+        }
+        Relationships: []
+      }
     }
     Views: Record<string, never>
     Functions: {
@@ -146,6 +212,15 @@ export type Database = {
           total_events: number
           total_expenses: number
           balance: number
+        }[]
+      }
+      get_monthly_cashflow: {
+        Args: { p_months?: number }
+        Returns: {
+          month: string
+          monthly_total: number
+          event_total: number
+          expense_total: number
         }[]
       }
       is_admin: {

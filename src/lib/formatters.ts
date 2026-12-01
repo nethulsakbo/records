@@ -1,4 +1,4 @@
-import type { LedgerEntry, Member } from './types'
+import type { LedgerEntry, Member, MonthlyCashflowPoint } from './types'
 
 export const MONTHLY_CONTRIBUTION = 500
 export const money = new Intl.NumberFormat('en-LK', {
@@ -49,4 +49,24 @@ export function downloadCsv(filename: string, headers: (string | number)[], rows
   link.download = filename
   link.click()
   URL.revokeObjectURL(url)
+}
+
+export function buildCashflowFromEntries(entries: LedgerEntry[], months = 6): MonthlyCashflowPoint[] {
+  const now = new Date()
+  const points: MonthlyCashflowPoint[] = []
+  for (let i = months - 1; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
+    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    const monthly_total = entries
+      .filter((e) => e.entry_type === 'monthly' && e.period_month?.startsWith(ym))
+      .reduce((sum, e) => sum + Number(e.amount), 0)
+    const event_total = entries
+      .filter((e) => e.entry_type === 'event' && e.entry_date.startsWith(ym))
+      .reduce((sum, e) => sum + Number(e.amount), 0)
+    const expense_total = entries
+      .filter((e) => e.entry_type === 'expense' && e.entry_date.startsWith(ym))
+      .reduce((sum, e) => sum + Number(e.amount), 0)
+    points.push({ month: ym, monthly_total, event_total, expense_total })
+  }
+  return points
 }

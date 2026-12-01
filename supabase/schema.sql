@@ -306,15 +306,130 @@ begin
 end;
 $$;
 
--- 9. PERMISSIONS
+-- 9. PAYMENT CLAIMS TABLE (Member bank-transfer proof submissions)
+create table if not exists public.payment_claims (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  member_id uuid not null references public.members (id) on delete cascade,
+  period_month date not null check (period_month = date_trunc('month', period_month)::date),
+  amount numeric(12, 2) not null check (amount > 0),
+  reference_note text,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  reviewed_by uuid references auth.users (id),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists payment_claims_status_idx on public.payment_claims (status, created_at desc);
+
+alter table public.payment_claims enable row level security;
+
+drop policy if exists "Members can read own claims and admins can read all" on public.payment_claims;
+create policy "Members can read own claims and admins can read all"
+  on public.payment_claims for select to authenticated
+  using (user_id = (select auth.uid()) or (select public.is_admin()));
+
+drop policy if exists "Members can submit own claims" on public.payment_claims;
+create policy "Members can submit own claims"
+  on public.payment_claims for insert to authenticated
+  with check (
+    user_id = (select auth.uid())
+    and (select public.is_member())
+    and status = 'pending'
+    and member_id in (
+      select m.id from public.members m
+      join public.profiles p on p.registration_number = m.registration_number
+      where p.id = (select auth.uid())
+    )
+  );
+
+drop policy if exists "Admins can update claims" on public.payment_claims;
+create policy "Admins can update claims"
+  on public.payment_claims for update to authenticated
+  using ((select public.is_admin()))
+  with check ((select public.is_admin()));
+
+-- 10. ANNOUNCEMENTS & BANK DETAILS TABLE
+create table if not exists public.announcements (
+  id uuid primary key default gen_random_uuid(),
+  title text not null check (length(trim(title)) > 0),
+  body text,
+  bank_details text,
+  is_active boolean not null default true,
+  created_by uuid references auth.users (id),
+  created_at timestamptz not null default now()
+);
+
+alter table public.announcements enable row level security;
+
+drop policy if exists "Authenticated members can read announcements" on public.announcements;
+create policy "Authenticated members can read announcements"
+  on public.announcements for select to authenticated
+  using ((select public.is_member()));
+
+drop policy if exists "Admins can manage announcements" on public.announcements;
+create policy "Admins can manage announcements"
+  on public.announcements for all to authenticated
+  using ((select public.is_admin()))
+  with check ((select public.is_admin()));
+
+-- 11. MONTHLY CASHFLOW RPC (Aggregate totals per month for charts)
+create or replace function public.get_monthly_cashflow(p_months integer default 6)
+returns table (
+  month text,
+  monthly_total numeric,
+  event_total numeric,
+  expense_total numeric
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_months integer := greatest(1, least(coalesce(p_months, 6), 24));
+  v_start date := date_trunc('month', current_date)::date - ((v_months - 1) || ' months')::interval;
+begin
+  if not public.is_member() then
+    raise exception 'Fund access requires an approved member account'
+      using errcode = '42501';
+  end if;
+
+  return query
+  with months as (
+    select to_char(gs::date, 'YYYY-MM') as ym, gs::date as m_start
+    from generate_series(v_start, date_trunc('month', current_date)::date, interval '1 month') as gs
+  )
+  select
+    m.ym as month,
+    coalesce(sum(e.amount) filter (
+      where e.entry_type = 'monthly' and date_trunc('month', e.period_month)::date = m.m_start
+    ), 0) as monthly_total,
+    coalesce(sum(e.amount) filter (
+      where e.entry_type = 'event' and date_trunc('month', e.entry_date)::date = m.m_start
+    ), 0) as event_total,
+    coalesce(sum(e.amount) filter (
+      where e.entry_type = 'expense' and date_trunc('month', e.entry_date)::date = m.m_start
+    ), 0) as expense_total
+  from months m
+  left join public.ledger_entries e on true
+  group by m.ym, m.m_start
+  order by m.m_start asc;
+end;
+$$;
+
+-- 12. PERMISSIONS
 grant usage on schema public to authenticated;
 grant select, update, delete on public.profiles to authenticated;
 grant select, insert, update on public.members to authenticated;
 grant select, insert, update, delete on public.events to authenticated;
 grant select, insert, delete on public.ledger_entries to authenticated;
+grant select, insert, update on public.payment_claims to authenticated;
+grant select, insert, update, delete on public.announcements to authenticated;
 revoke all on function public.is_admin() from public, anon;
 revoke all on function public.is_member() from public, anon;
 revoke all on function public.get_fund_overview(date) from public, anon;
+revoke all on function public.get_monthly_cashflow(integer) from public, anon;
 grant execute on function public.is_admin() to authenticated;
 grant execute on function public.is_member() to authenticated;
 grant execute on function public.get_fund_overview(date) to authenticated;
+grant execute on function public.get_monthly_cashflow(integer) to authenticated;
